@@ -33,7 +33,7 @@ creates Direct3D or DirectInput, not at process start.
 REMOVAL
 Close the game and run Uninstall.cmd. Edited settings and the log are kept.
 
-BUILDING (from Source, with Python's ziglang package)
+BUILDING (from the repository's Source folder, with Python's ziglang package)
 python -m ziglang c++ -target x86-windows-gnu -std=c++17 -O2 -w -fno-strict-aliasing -fno-sanitize=undefined -static -shared -s sprite_pipeline.cpp dinput8.def -o ..\Filter\dinput8.dll
 python -m ziglang c++ -target x86_64-windows-gnu -std=c++17 -O2 -w -static -s -municode builder.cpp -o ..\BuildSprites.exe
 See LICENSE.txt for SMAA and FSR-LICENSE.txt for FidelityFX.
