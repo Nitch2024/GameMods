@@ -14,13 +14,6 @@ effects and the game's own motion blur are left alone.
 The game draws fights at 1280x720 and stretches that to the screen in
 fullscreen. The filter does not change this.
 
-WHAT IT ADDS TO THE GAME FOLDER
-winmm.dll            The filter. The game loads it as its Windows sound and
-                     joystick library, and those calls are passed through.
-winmm.ini            Settings, read at startup.
-spritefilter.log     What the filter did in the last session. Only with Log=1.
-No original file is changed.
-
 SETTINGS (winmm.ini)
 1 = on, 0 = off.
 
