@@ -208,7 +208,9 @@ static void APIENTRY onDraw(GLenum mode,int n,GLenum type,const void *idx){
  if(!get(GL_DRAW_FRAMEBUFFER_BINDING)||get(GL_ACTIVE_TEXTURE)!=GL_TEXTURE0)goto original;
  int id=get(GL_TEXTURE_BINDING_2D);if(!id)goto original;
  int w=tex(GL_TEXTURE_WIDTH),h=tex(GL_TEXTURE_HEIGHT);
- if((w!=512&&w!=1024&&w!=2048)||h<1024||h>2048||tex(GL_TEXTURE_INTERNAL_FORMAT)!=GL_RGBA)goto original;
+ int fmt=tex(GL_TEXTURE_INTERNAL_FORMAT);
+ if((w!=512&&w!=1024&&w!=2048)||h<256||h>2048||
+    (fmt!=GL_RGBA&&fmt!=GL_RGBA8))goto original;
  if(!ready&&!start())goto original;
  if(wglGetCurrentContext()!=context)goto original;
  int prog=get(GL_CURRENT_PROGRAM);if(!spriteProgram(prog))goto original;

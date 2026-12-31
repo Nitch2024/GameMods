@@ -1,4 +1,4 @@
-"""Builds ..\\Filter\\winmm.dll. Needs Python with the ziglang and pefile packages.
+"""Builds ..\\winmm.dll. Needs Python with the ziglang and pefile packages.
 Usage: python build.py [source.c output.dll]"""
 import os, subprocess, sys, pefile
 
@@ -27,7 +27,7 @@ with open("proxy.h", "w", newline="\n") as h, open("winmm.def", "w", newline="\n
         h.write(f'".globl _pass{i}\\n_pass{i}: jmp *_forward+{4 * i}\\n"\n')
     h.write(");\n")
 
-source, output = sys.argv[1:3] if len(sys.argv) > 2 else ("filter.c", r"..\Filter\winmm.dll")
+source, output = sys.argv[1:3] if len(sys.argv) > 2 else ("filter.c", r"..\winmm.dll")
 r = subprocess.run([sys.executable, "-m", "ziglang", "cc", "-target", "x86-windows-gnu", "-O2", "-w", "-fno-strict-aliasing",
                     "-fno-sanitize=undefined", "-shared", "-s", "-I", here, source, "winmm.def", "-o", output, "-lopengl32", "-lgdi32"],
                    capture_output=True, text=True)

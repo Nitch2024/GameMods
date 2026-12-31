@@ -8,7 +8,7 @@ Left: original. Right: filtered.
 
 ## Install
 
-1. Close the game. Run Install.cmd. It finds the usual Steam folder or asks.
+1. Close the game and copy `winmm.dll` and `winmm.ini` into the game folder, next to `game.exe` (usually `Steam\steamapps\common\Blade Strangers`).
 2. Launch the game from Steam.
 
 Needs a graphics driver with OpenGL 3.3 compatibility support. Tested with
@@ -28,25 +28,30 @@ fullscreen. The filter does not change this.
 winmm.dll            The filter. The game loads it as its Windows sound and
                      joystick library, and those calls are passed through.
 winmm.ini            Settings, read at startup.
-spritefilter.log     What the filter did in the last session.
-spritefilter-install.json   Installation record used by Uninstall.
+spritefilter.log     What the filter did in the last session. Only with Log=1.
 No original file is changed.
 ```
 
 ## Settings (winmm.ini)
 
 ```text
-[Filter]    Enabled   0 turns the sprite filter off.
-            Log       0 stops writing the log.
-[ChainLoad] Enabled   1 loads another DLL too, such as a second winmm mod.
-            DLL       Its path, relative to the game folder or absolute.
+1 = on, 0 = off.
+
+[Filter]
+Enabled=1        Filters the fighter sprites.
+Log=0            Writes spritefilter.log.
+
+[ChainLoad]
+Enabled=0        Loads another DLL too, such as a second winmm mod.
+DLL=...          Its path, relative to the game folder or absolute.
+
 Winmm functions exported by the chained DLL are used in place of the Windows
 ones. It is loaded when the game creates its window.
 ```
 
 ## Removal
 
-Close the game and run Uninstall.cmd. Edited settings and the log are kept.
+Close the game and delete `winmm.dll`, `winmm.ini` and, if present, `spritefilter.log`.
 
 ## Building (from the repository's Source folder, with Python's ziglang and pefile packages)
 
