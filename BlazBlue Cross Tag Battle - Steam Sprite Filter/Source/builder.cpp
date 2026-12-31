@@ -1,6 +1,8 @@
 // Archive builder for the Steam build. Reads the encrypted files in asset\,
 // merges missing 2x poses (reduced to 1x) into the 1x sets, and writes the
-// result as new encrypted files named after data/bb1/. Originals are untouched.
+// sets that gained poses into spritefilter\ under the same names. Sets that
+// are already complete are left out: the game's own file is used.
+// The game's files are only read. Run it from the game folder.
 #include <vector>
 #include <algorithm>
 #include <filesystem>
@@ -13,6 +15,9 @@
 #include <thread>
 #include <mutex>
 #include <atomic>
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 using B=unsigned char;
 #include "crypt.h"
 int reduce(std::vector<B>& b){unsigned n=b.size();if(n<1088)return 2; auto h=(unsigned*)b.data();unsigned w=h[8],ymax=h[9];if(h[6]!=536936705||h[7]!=32||h[3]!=256||w>4096||ymax>4096||!w||!ymax)return 3;
@@ -73,8 +78,11 @@ Bytes pack(const Files& files,const Names& spelling,unsigned width){
  put(a,8,a.size());a.resize(a.size()+16);return a; // shipped archives carry 16 bytes after the pack
 }
 void save(const fs::path& dest,const std::string& virt,Bytes a){
- auto name=assetName(virt);auto out=dest/name;check(!fs::exists(out));crypt(a.data(),a.size(),name);
- std::ofstream o(out,std::ios::binary);o.write((char*)a.data(),a.size());o.close();check(bool(o));
+ auto name=assetName(virt);auto out=dest/name,part=dest/(name+".part");crypt(a.data(),a.size(),name);
+ // Written under a temporary name, so an interrupted run never leaves a broken archive.
+ std::ofstream o(part,std::ios::binary);o.write((char*)a.data(),a.size());o.close();
+ if(!o){std::error_code e;fs::remove(part,e);throw std::runtime_error("Cannot write to the spritefilter folder. Is the disk full?");}
+ fs::rename(part,out);
 }
 struct Job{std::string id;bool img;};
 std::string build(const fs::path& assets,const fs::path& dest,const Job& job){
@@ -85,7 +93,7 @@ std::string build(const fs::path& assets,const fs::path& dest,const Job& job){
  // Every supplemental image already exists in the 1x set. Only gradient layers
  // (not palette sprites, which would be drawn at 2x) go into the supplement.
  Files keep;if(!job.img)for(auto& f:extra){auto& e=f.second;if(!(get(e,32)&&get(e,36)&&get(e,24)==536936705&&get(e,28)==32))keep.insert(f);}
- save(dest,"data/bb1_ex/"+file,pack(keep,exSpelling,4));
+ Bytes supplement=pack(keep,exSpelling,4);
  if(job.img){auto ex=unpack(load(assets,"data/char2x_add_ex/"+file),spelling);for(auto& f:ex)hi[f.first]=std::move(f.second);}
  size_t old=files.size();
  for(auto& f:hi)if(!files.count(f.first)){
@@ -94,25 +102,38 @@ std::string build(const fs::path& assets,const fs::path& dest,const Job& job){
  files.emplace(f.first,std::move(b));
  }
  size_t added=files.size()-old;
- Bytes a=added?pack(files,spelling,job.img?(old?low:high):0):std::move(source);
- save(dest,"data/bb1/"+file,std::move(a));
+ if(added)save(dest,"data/char/"+file,pack(files,spelling,job.img?(old?low:high):0));
+ save(dest,"data/char_add_ex/"+file,std::move(supplement)); // last: marks this set as complete
  return file+" 1x="+std::to_string(old)+" added="+std::to_string(added);
 }
-int wmain(int argc,wchar_t**argv){
- if(argc!=4){std::cerr<<"BuildSprites <asset folder> <output folder> <fighters.txt>\n";return 2;}
- fs::path assets=argv[1],dest=argv[2];std::vector<Job> jobs;
- {std::ifstream ids{fs::path(argv[3])};std::string id;while(ids>>id){
-  if(id.size()!=3||id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789")!=std::string::npos){std::cerr<<"Bad fighter id\n";return 2;}
-  jobs.push_back({id,true});jobs.push_back({id,false});}}
- if(jobs.size()!=90){std::cerr<<"Expected 45 fighters\n";return 2;}
+const char fighters[]=
+ "baz bce bes bha bhz biz bjb bjn bma bmk bno bnt bny bph bpt "
+ "brc brg bsu btg pad pag pak pbc pce pel pka pku pla pmi pna "
+ "pyo pyu uak uca ugo uhi uhy uli ume umi uor use uva uwa uyu ";
+int run(){
+ wchar_t self[32768];GetModuleFileNameW(nullptr,self,32768);
+ fs::path game=fs::path(self).parent_path(),assets=game/"asset",dest=game/"spritefilter";
+ if(!fs::exists(game/"BBTAG.exe")||!fs::is_directory(assets)){std::cerr<<"Put BuildSprites.exe in the game folder, next to BBTAG.exe.\n";return 2;}
+ fs::create_directory(dest);std::vector<Job> jobs;
+ for(size_t i=0;i+3<sizeof fighters;i+=4){std::string id(fighters+i,3);jobs.push_back({id,true});jobs.push_back({id,false});}
+ auto marker=[&](const Job& j){std::string file="char_"+j.id+(j.img?"_img.pac":"_vri.pac");
+  return dest/assetName("data/char_add_ex/"+file);};
  std::mutex m;std::atomic<size_t> next{0};std::atomic<bool> bad{false};size_t done=0;
  // Each worker can hold a few hundred MB of sprites, so keep the pool small.
  unsigned n=std::max(1u,std::min(4u,std::thread::hardware_concurrency()/2));std::vector<std::thread> pool;
  for(unsigned t=0;t<n;t++)pool.emplace_back([&]{
   for(size_t i;!bad&&(i=next++)<jobs.size();)try{
-   auto s=build(assets,dest,jobs[i]);std::lock_guard<std::mutex> l(m);std::cout<<++done<<"/90 "<<s<<std::endl;
+   std::string s=fs::exists(marker(jobs[i]))?"already built":build(assets,dest,jobs[i]);
+   std::lock_guard<std::mutex> l(m);std::cout<<++done<<"/90 "<<s<<std::endl;
   }catch(const std::exception& e){bad=true;std::lock_guard<std::mutex> l(m);std::cerr<<e.what()<<std::endl;}
  });
  for(auto& t:pool)t.join();
+ std::cout<<(bad?"Failed. The game's own files are unchanged.\n":"Done. Start the game from Steam.\n");
  return bad?1:0;
+}
+int wmain(){
+ int r;try{r=run();}catch(const std::exception& e){std::cerr<<e.what()<<"\n";r=1;}
+ // Keep the window open when started by double-click.
+ DWORD pid;if(GetConsoleProcessList(&pid,1)==1){std::cout<<"Press Enter to close.";std::cin.get();}
+ return r;
 }

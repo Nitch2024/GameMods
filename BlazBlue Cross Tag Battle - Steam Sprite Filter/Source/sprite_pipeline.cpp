@@ -47,42 +47,112 @@ struct Layer {
 
 #include <cmath>
 #include <unordered_map>
+#include <unordered_set>
 #include "crypt.h"
 #include <string>
 static char gameDir[MAX_PATH];
-static bool haveAsset(const char* virt){
- std::string path=std::string(gameDir)+"asset\\"+assetName(virt);
- return GetFileAttributesA(path.c_str())!=INVALID_FILE_ATTRIBUTES;
+// Nothing below uses a fixed address: imports are found by name, code and tables by content.
+static void** import(const char* name){
+ auto b=(BYTE*)GetModuleHandleA(nullptr);auto pe=(IMAGE_NT_HEADERS*)(b+((IMAGE_DOS_HEADER*)b)->e_lfanew);
+ auto rva=pe->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress;
+ if(rva)for(auto d=(IMAGE_IMPORT_DESCRIPTOR*)(b+rva);d->Name;d++){
+  if(!d->OriginalFirstThunk)continue;
+  auto n=(IMAGE_THUNK_DATA*)(b+d->OriginalFirstThunk);auto slot=(void**)(b+d->FirstThunk);
+  for(;n->u1.AddressOfData;n++,slot++)
+   if(!IMAGE_SNAP_BY_ORDINAL(n->u1.Ordinal)&&!strcmp((char*)((IMAGE_IMPORT_BY_NAME*)(b+n->u1.AddressOfData))->Name,name))return slot;
+ }
+ note("import %s not found",name);return nullptr;
 }
+struct Range{BYTE*from,*to;bool code;};
+static Range parts[32];static int partCount;
+static void findParts(){
+ auto b=(BYTE*)GetModuleHandleA(nullptr);auto pe=(IMAGE_NT_HEADERS*)(b+((IMAGE_DOS_HEADER*)b)->e_lfanew);auto s=IMAGE_FIRST_SECTION(pe);
+ for(int i=0;i<pe->FileHeader.NumberOfSections&&partCount<32;i++)if((s[i].Characteristics&IMAGE_SCN_MEM_READ)&&s[i].SizeOfRawData)
+  parts[partCount++]={b+s[i].VirtualAddress,b+s[i].VirtualAddress+std::min(s[i].Misc.VirtualSize,s[i].SizeOfRawData),(s[i].Characteristics&IMAGE_SCN_MEM_EXECUTE)!=0};
+}
+static bool readable(const void* p,size_t n){
+ for(int i=0;i<partCount;i++)if((BYTE*)p>=parts[i].from&&(BYTE*)p<parts[i].to)return n<=size_t(parts[i].to-(BYTE*)p);
+ return false;
+}
+// Returns the only match in the code, or null if there is none or more than one. -1 matches any byte.
+static BYTE* findCode(const short* want,size_t n){
+ BYTE* hit=nullptr;
+ for(int i=0;i<partCount;i++)if(parts[i].code)for(BYTE*p=parts[i].from;p+n<=parts[i].to;p++){
+  size_t j=0;while(j<n&&(want[j]<0||p[j]==want[j]))j++;
+  if(j==n){if(hit)return nullptr;hit=p;}
+ }
+ return hit;
+}
+static bool isName(const char* p,const char* want){return readable(p,4)&&!p[3]&&(want?!memcmp(p,want,3):p[0]>='a'&&p[0]<='z'&&p[1]>='a'&&p[1]<='z'&&p[2]>='a'&&p[2]<='z');}
+// The fighter table is a list of pointers to three-letter names that starts brg, bjn, bno.
+// The function that reads the mode table loops over the right one (mov ecx,[ebx*4+names];
+// test ecx,ecx) and also uses a similar list where one name differs.
+static const char** findNames(BYTE* load){
+ for(BYTE*p=load-4;p>load-512&&readable(p,4);p--){
+  if(p[-3]!=0x8b||p[-2]!=0x0c||p[-1]!=0x9d||p[4]!=0x85||p[5]!=0xc9)continue;
+  auto n=*(const char***)p;
+  if(readable(n,12)&&isName(n[0],"brg")&&isName(n[1],"bjn")&&isName(n[2],"bno"))return n;
+ }
+ return nullptr;
+}
+// The built sprites live in spritefilter\, apart from the game's files. The game
+// only looks in asset\, so opening one of these names there is sent to that folder.
+static std::unordered_set<std::string> built;
+static bool haveSprite(const std::string& virt,bool add){
+ std::string name=assetName(virt);
+ if(GetFileAttributesA((std::string(gameDir)+"spritefilter\\"+name).c_str())==INVALID_FILE_ATTRIBUTES)return false;
+ if(add)built.insert(name);
+ return true;
+}
+static bool redirect(const char* path,std::string& to){
+ if(!path)return false;
+ size_t n=strlen(path);if(n<33||(path[n-33]!='\\'&&path[n-33]!='/')||!built.count(path+n-32))return false;
+ to=std::string(gameDir)+"spritefilter\\"+(path+n-32);
+ static LONG first;if(!InterlockedExchange(&first,1))note("reading sprites from the spritefilter folder");
+ return true;
+}
+static decltype(&CreateFileA) openFile;
+static decltype(&GetFileAttributesA) fileExists; // PathFileExistsA has the same shape
+static HANDLE WINAPI hopenFile(LPCSTR path,DWORD access,DWORD share,LPSECURITY_ATTRIBUTES sec,DWORD how,DWORD flags,HANDLE like){
+ std::string to;return openFile(redirect(path,to)?to.c_str():path,access,share,sec,how,flags,like);
+}
+static DWORD WINAPI hfileExists(LPCSTR path){std::string to;return fileExists(redirect(path,to)?to.c_str():path);}
 static bool poke(void* at,const void* data,size_t n){
  DWORD old;if(!VirtualProtect(at,n,PAGE_EXECUTE_READWRITE,&old))return false;
  memcpy(at,data,n);VirtualProtect(at,n,old,&old);FlushInstructionCache(GetCurrentProcess(),at,n);return true;
 }
-// Steam build 62eb5311. The game copies this mode table into the fighter records
-// before it constructs paired image and layout archive paths.
-static void selectArchives(BYTE*b){
- auto mode=(DWORD*)(b+0x75a228);auto names=(const char**)(b+0x7d5e90);
- struct Ref{DWORD at,from;const char* to;};
- static const Ref refs[]={
-  {0x338e52,0x75be08,"bb1/"},{0x338fe4,0x75be08,"bb1/"},         // char/        images, layouts
-  {0x338e4b,0x75be30,"bb1_ex/"},{0x338fdd,0x75be30,"bb1_ex/"}};  // char_add_ex/ images, layouts
- // Mode 0 takes an extra 1.5x geometry multiplier (je 0067:37CC). Route it to the 1.0x path.
- // Slot 63 and the explicit texture size override branch earlier and stay intact.
- BYTE* branch=b+0x2737bb;
- bool same=mode[0]==2&&mode[36]==1&&!memcmp(branch-3,"\x83\xe8\x00\x74\x0f\x83\xe8\x01\x74\x03",10);
- for(auto& r:refs)same=same&&*(DWORD*)(b+r.at)==(DWORD)(b+r.from);
- if(!same){note("archive code does not match, keeping original archives");return;}
- for(int i=0;i<55;i++)if(mode[i]==2)for(auto dir:{"bb1","bb1_ex"})for(auto kind:{"img","vri"}){
-  char path[64];snprintf(path,sizeof path,"data/%s/char_%.3s_%s.pac",dir,names[i],kind);
-  if(!haveAsset(path)){note("Missing %s, keeping original archives",path);return;}
+// Each fighter has a sprite mode: 0 = 1x, 1 = 1.5x, 2 = 2x. Fighters whose 1x sprites
+// were built are switched from 2 to 0 in the table the game copies its settings from.
+static void selectArchives(){
+ // mov eax,[ebx*4+modes] followed by the neighbouring fighter fields being set to 1, 0, 1.
+ static const short loadMode[]={0x8b,0x04,0x9d,-1,-1,-1,-1,0xc7,0x87,-1,-1,-1,-1,1,0,0,0,0xc7,0x87,-1,-1,-1,-1,0,0,0,0,0xc7,0x87,-1,-1,-1,-1,1,0,0,0,0x89,0x87};
+ // Mode 0 takes an extra 1.5x geometry multiplier. It is sent to the 1.0x path (fld1) that modes 1 and 2 use.
+ static const short multiplier[]={0x83,0xe8,0,0x74,-1,0x83,0xe8,1,0x74,3,0x83,0xe8,1,0xd9,0xe8};
+ auto load=findCode(loadMode,sizeof loadMode/sizeof*loadMode),code=findCode(multiplier,sizeof multiplier/sizeof*multiplier);
+ auto names=load?findNames(load):nullptr;auto mode=load?*(DWORD**)(load+3):nullptr;
+ bool ok=names&&mode&&code&&code[4]<128;
+ if(ok){BYTE*to=code+5+code[4];ok=readable(to,6)&&to[0]==0xd9&&to[1]==5&&readable(*(float**)(to+2),4)&&**(float**)(to+2)==1.5f;}
+ int count=0;if(ok)while(count<256&&readable(names+count,4)&&isName(names[count],nullptr))count++;
+ ok=ok&&count>=3&&count<256&&readable(mode,count*4);
+ for(int i=0;ok&&i<count;i++)ok=mode[i]<=2;
+ if(!ok){note("sprite selection code not recognized, keeping the 2x sprites");return;}
+ DWORD modes[256];memcpy(modes,mode,count*4);int low=0,kept=0;
+ for(int i=0;i<count;i++)if(modes[i]==2){
+  std::string tail="char_"+std::string(names[i]);bool complete=true;
+  // The char_add_ex files are written last, so they show that a fighter is complete.
+  for(auto kind:{"_img.pac","_vri.pac"})complete=complete&&haveSprite("data/char_add_ex/"+tail+kind,false);
+  if(!complete){note("no built sprites for %s, keeping its 2x sprites",names[i]);kept++;continue;}
+  // data/char/ is only there when it differs from the game's own file.
+  for(auto kind:{"_img.pac","_vri.pac"}){haveSprite("data/char_add_ex/"+tail+kind,true);haveSprite("data/char/"+tail+kind,true);}
+  modes[i]=0;low++;
  }
- DWORD modes[55];memcpy(modes,mode,sizeof modes);unsigned base=0,fhd=0;
- for(int i=0;i<55;i++){if(i==53)continue;if(modes[i]==1)fhd++;if(modes[i]==2){modes[i]=0;base++;}}
- BYTE rel=8;bool ok=poke(branch+1,&rel,1);
- for(auto& r:refs){DWORD p=(DWORD)r.to;ok=poke(b+r.at,&p,4)&&ok;}
- // The table goes last: without it the changes above affect no fighter.
- if(!ok||!poke(mode,modes,sizeof modes)){note("archive redirection failed");return;}
- note("Char geometry multiplier 1.0");note("archives 1x=%u FHD=%u",base,fhd);
+ if(!low)return;
+ auto open=import("CreateFileA"),exists=import("PathFileExistsA");
+ if(!open||!exists){note("keeping the 2x sprites");return;}
+ openFile=(decltype(openFile))patch(open,(void*)hopenFile);fileExists=(decltype(fileExists))patch(exists,(void*)hfileExists);
+ // The table goes last: without it the change above affects no fighter.
+ BYTE skip=8;if(!poke(code+4,&skip,1)||!poke(mode,modes,count*4)){note("could not select the 1x sprites");return;}
+ note("sprites 1x=%d kept 2x=%d of %d fighters",low,kept,count);
 }
 
 struct Filter {
@@ -387,14 +457,13 @@ BOOL WINAPI DllMain(HINSTANCE mod,DWORD why,void*){
  if(!slash||slash-gameDir>MAX_PATH-48){gameDir[0]=0;return TRUE;} // still a working proxy
  slash[1]=0;
  snprintf(ini,sizeof ini,"%sdinput8.ini",gameDir);
- if(GetPrivateProfileIntA("Filter","Log",1,ini)){char path[MAX_PATH];snprintf(path,sizeof path,"%sspritefilter.log",gameDir);logfile=fopen(path,"w");}
- auto b=(BYTE*)GetModuleHandleA(nullptr);auto pe=(IMAGE_NT_HEADERS*)(b+((IMAGE_DOS_HEADER*)b)->e_lfanew);
- if(pe->FileHeader.TimeDateStamp!=0x62eb5311||pe->OptionalHeader.SizeOfImage!=0x1deb000){note("Unsupported executable, filter off");return TRUE;}
+ if(GetPrivateProfileIntA("Filter","Log",0,ini)){char path[MAX_PATH];snprintf(path,sizeof path,"%sspritefilter.log",gameDir);logfile=fopen(path,"w");}
+ findParts();
  filterOn=GetPrivateProfileIntA("Filter","Enabled",1,ini);
- if(filterOn&&GetPrivateProfileIntA("Filter","Archives",1,ini))selectArchives(b);
+ if(filterOn)selectArchives();
  displayFix=GetPrivateProfileIntA("Display","FixFullscreen",1,ini);
- if(displayFix)createWindow=(decltype(createWindow))patch((void**)(b+0x65e3a8),(void*)hwindow);
- if(filterOn||displayFix)create=(decltype(create))patch((void**)(b+0x65e4f4),(void*)start);
+ if(displayFix)if(auto slot=import("CreateWindowExW"))createWindow=(decltype(createWindow))patch(slot,(void*)hwindow);
+ if(filterOn||displayFix)if(auto slot=import("Direct3DCreate9Ex"))create=(decltype(create))patch(slot,(void*)start);
  note("loaded, filter=%d display fix=%d",(int)filterOn,(int)displayFix);
  return TRUE;
 }
