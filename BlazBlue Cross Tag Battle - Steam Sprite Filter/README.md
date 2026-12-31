@@ -20,10 +20,6 @@ folder and run BuildSprites.exe again.
 ## What it adds to the game folder
 
 ```text
-dinput8.dll          The filter. The game loads it as its DirectInput library.
-dinput8.ini          Settings, read at startup.
-spritefilter.log     What the filter did in the last session. Only with Log=1.
-BuildSprites.exe     Builds the 1x sprites. Not needed afterwards.
 spritefilter\        1x fighter sprites built from your own game files (90 MB).
 No original file is changed. The executable is patched only in memory.
 ```
